@@ -219,10 +219,12 @@ subdomain attached to an instance.
 
 ## Threeport version
 
-This module tracks the tip of the Threeport `0.7` branch rather than a release.
-The SDK that generates it emits calls to `ProcessCoreTaggedFields*`, which do
-not exist in `v0.6.1`, the most recent published release. Pin this to a release
-once the `0.7` line has one.
+This module is pinned to Threeport `v0.7.0-rc.10`. The SDK that generates it
+emits calls to `ProcessCoreTaggedFields*`, which do not exist in `v0.6.1`.
+
+The installer copies secrets from the control plane it is installing into,
+including the message broker's `nats-ca-cert`, so install onto a control plane
+created by a `tptctl` from the same release.
 
 ## Trying it out
 
@@ -254,6 +256,10 @@ tptctl django install -r localhost:5001
 
 `-r localhost:5001` matters: the install defaults to `ImageNamespace`, and the
 dev images are in the local registry.
+
+The install goes into the control plane your current `tptctl` context is
+connected to, in whatever Kubernetes namespace that control plane runs. There is
+no flag for it, so make the target control plane current before installing.
 
 ### 3. Deploy an application
 
@@ -320,3 +326,15 @@ threeport-sdk gen --config sdk-config.yaml   # regenerate after changing pkg/api
 go build ./...
 mage build:plugin                            # build the tptctl plugin
 ```
+
+`threeport-sdk` must be the same version as the `github.com/threeport/threeport`
+pin in `go.mod`; check with `threeport-sdk version`. To build it from the pinned
+tag:
+
+```bash
+GOBIN=$(mktemp -d) go install github.com/threeport/threeport/cmd/sdk@v0.7.0-rc.10
+```
+
+That binary is named `sdk`; rename it to `threeport-sdk` or call it as is. `go
+build ./...` reports an error for `magefiles` (mage supplies its own `main`);
+use `mage -l` to check that package compiles.

@@ -10,6 +10,7 @@ import (
 	echo "github.com/labstack/echo/v4"
 	tpapiserver_lib "github.com/threeport/threeport/pkg/api-server/lib/v0"
 	tphandlers_v0 "github.com/threeport/threeport/pkg/api-server/v0/handlers"
+	tpapi_v0_lib "github.com/threeport/threeport/pkg/api/lib/v0"
 	tpapi_v0 "github.com/threeport/threeport/pkg/api/v0"
 	notifications "github.com/threeport/threeport/pkg/notifications/v0"
 	tputil_v0 "github.com/threeport/threeport/pkg/util/v0"
@@ -251,12 +252,16 @@ func (h Handler) GetDjangoDefinitions(c echo.Context) error {
 // @Produce json
 // @Param id path int true "ID"
 // @Success 200 {object} v0.Response "OK"
+// @Failure 400 {object} v0.Response "Bad Request"
 // @Failure 404 {object} v0.Response "Not Found"
 // @Failure 500 {object} v0.Response "Internal Server Error"
 // @Router /threeport-io/v0/django-definitions/{id} [GET]
 func (h Handler) GetDjangoDefinition(c echo.Context) error {
 	fullyQualifiedType := new(api_v0.DjangoDefinition).GetFullyQualifiedType()
-	djangoDefinitionID := c.Param("id")
+	djangoDefinitionID, err := tpapiserver_lib.ParseObjectID(c)
+	if err != nil {
+		return tpapiserver_lib.ResponseStatus400(c, nil, err, fullyQualifiedType)
+	}
 	var djangoDefinition api_v0.DjangoDefinition
 	if result := h.Handler.RequestDB(c).
 		First(&djangoDefinition, djangoDefinitionID); result.Error != nil {
@@ -300,7 +305,10 @@ func (h Handler) GetDjangoDefinition(c echo.Context) error {
 func (h Handler) UpdateDjangoDefinition(c echo.Context) error {
 	objectType := api_v0.ObjectTypeDjangoDefinition
 	fullyQualifiedType := new(api_v0.DjangoDefinition).GetFullyQualifiedType()
-	djangoDefinitionID := c.Param("id")
+	djangoDefinitionID, err := tpapiserver_lib.ParseObjectID(c)
+	if err != nil {
+		return tpapiserver_lib.ResponseStatus400(c, nil, err, fullyQualifiedType)
+	}
 	var existingDjangoDefinition api_v0.DjangoDefinition
 	if result := h.Handler.RequestDB(c).First(&existingDjangoDefinition, djangoDefinitionID); result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
@@ -323,9 +331,8 @@ func (h Handler) UpdateDjangoDefinition(c echo.Context) error {
 		return tpapiserver_lib.ResponseStatusBindErr(c, nil, err, fullyQualifiedType)
 	}
 
-	// snapshot reconciliation state before update so the notify block
-	// can skip publishing when the update did not touch any state marker
-	prevReconciliation := existingDjangoDefinition.Reconciliation
+	// snapshot the loaded row before this update.
+	prevDjangoDefinition := tpapi_v0_lib.NotifySnapshot(existingDjangoDefinition)
 
 	// update object in database
 	if result := h.Handler.Write(c, func(db *gorm.DB) *gorm.DB {
@@ -348,9 +355,13 @@ func (h Handler) UpdateDjangoDefinition(c echo.Context) error {
 		)
 	}
 
-	// notify controller if reconciliation is required and the update is notifiable
-	if existingDjangoDefinition.Reconciled != nil && !*existingDjangoDefinition.Reconciled &&
-		tpapi_v0.ReconciliationUpdateNotifiable(prevReconciliation, existingDjangoDefinition.Reconciliation) {
+	// notify controller if the update is notifiable
+	notify, changed := tpapi_v0_lib.ObjectUpdateNotifiable(prevDjangoDefinition, existingDjangoDefinition)
+	// log other fields changed when reconciled becomes true
+	if len(changed) > 0 {
+		h.Handler.Logger.Warn("reconciled became true with other fields changed", zap.Strings("fields", changed))
+	}
+	if notify {
 		notifPayload, err := existingDjangoDefinition.NotificationPayload(
 			notifications.NotificationOperationUpdated,
 			false,
@@ -397,7 +408,10 @@ func (h Handler) UpdateDjangoDefinition(c echo.Context) error {
 func (h Handler) ReplaceDjangoDefinition(c echo.Context) error {
 	objectType := api_v0.ObjectTypeDjangoDefinition
 	fullyQualifiedType := new(api_v0.DjangoDefinition).GetFullyQualifiedType()
-	djangoDefinitionID := c.Param("id")
+	djangoDefinitionID, err := tpapiserver_lib.ParseObjectID(c)
+	if err != nil {
+		return tpapiserver_lib.ResponseStatus400(c, nil, err, fullyQualifiedType)
+	}
 	var existingDjangoDefinition api_v0.DjangoDefinition
 	if result := h.Handler.RequestDB(c).First(&existingDjangoDefinition, djangoDefinitionID); result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
@@ -426,9 +440,8 @@ func (h Handler) ReplaceDjangoDefinition(c echo.Context) error {
 		return tpapiserver_lib.ResponseStatusErr(id, c, nil, errors.New(err.Error()), fullyQualifiedType)
 	}
 
-	// snapshot reconciliation state before replace so the notify block
-	// can skip publishing when the replace did not touch any state marker
-	prevReconciliation := existingDjangoDefinition.Reconciliation
+	// snapshot the loaded row before this replace.
+	prevDjangoDefinition := tpapi_v0_lib.NotifySnapshot(existingDjangoDefinition)
 
 	// persist provided data
 	updatedDjangoDefinition.ID = existingDjangoDefinition.ID
@@ -461,9 +474,13 @@ func (h Handler) ReplaceDjangoDefinition(c echo.Context) error {
 		return tpapiserver_lib.ResponseStatus500(c, nil, result.Error, fullyQualifiedType)
 	}
 
-	// notify controller if reconciliation is required and the update is notifiable
-	if existingDjangoDefinition.Reconciled != nil && !*existingDjangoDefinition.Reconciled &&
-		tpapi_v0.ReconciliationUpdateNotifiable(prevReconciliation, existingDjangoDefinition.Reconciliation) {
+	// notify controller if the update is notifiable
+	notify, changed := tpapi_v0_lib.ObjectUpdateNotifiable(prevDjangoDefinition, existingDjangoDefinition)
+	// log other fields changed when reconciled becomes true
+	if len(changed) > 0 {
+		h.Handler.Logger.Warn("reconciled became true with other fields changed", zap.Strings("fields", changed))
+	}
+	if notify {
 		notifPayload, err := existingDjangoDefinition.NotificationPayload(
 			notifications.NotificationOperationUpdated,
 			false,
@@ -496,13 +513,17 @@ func (h Handler) ReplaceDjangoDefinition(c echo.Context) error {
 // @Produce json
 // @Param id path int true "ID"
 // @Success 200 {object} v0.Response "OK"
+// @Failure 400 {object} v0.Response "Bad Request"
 // @Failure 404 {object} v0.Response "Not Found"
 // @Failure 409 {object} v0.Response "Conflict"
 // @Failure 500 {object} v0.Response "Internal Server Error"
 // @Router /threeport-io/v0/django-definitions/{id} [DELETE]
 func (h Handler) DeleteDjangoDefinition(c echo.Context) error {
 	fullyQualifiedType := new(api_v0.DjangoDefinition).GetFullyQualifiedType()
-	djangoDefinitionID := c.Param("id")
+	djangoDefinitionID, err := tpapiserver_lib.ParseObjectID(c)
+	if err != nil {
+		return tpapiserver_lib.ResponseStatus400(c, nil, err, fullyQualifiedType)
+	}
 	var djangoDefinition api_v0.DjangoDefinition
 	if result := h.Handler.RequestDB(c).Preload("DjangoInstances").First(&djangoDefinition, djangoDefinitionID); result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
@@ -534,6 +555,14 @@ func (h Handler) DeleteDjangoDefinition(c echo.Context) error {
 	// if scheduled and reconciled, delete object from DB
 	// if scheduled but not reconciled, return 409 (controller is working on it)
 	if djangoDefinition.DeletionScheduled == nil {
+		// refuse a delete the object itself refuses, such as a protected one
+		if refuseErr := tpapi_v0.CheckDeleteRefused(h.Handler.RequestDB(c), &djangoDefinition); refuseErr != nil {
+			var refusedErr *tpapi_v0.DeleteRefusedError
+			if errors.As(refuseErr, &refusedErr) {
+				return tpapiserver_lib.ResponseStatus409(c, nil, refusedErr, fullyQualifiedType)
+			}
+			return tpapiserver_lib.ResponseStatus500(c, nil, refuseErr, fullyQualifiedType)
+		}
 		// schedule for deletion
 		reconciled := false
 		timestamp := time.Now().UTC()
@@ -849,12 +878,16 @@ func (h Handler) GetDjangoInstances(c echo.Context) error {
 // @Produce json
 // @Param id path int true "ID"
 // @Success 200 {object} v0.Response "OK"
+// @Failure 400 {object} v0.Response "Bad Request"
 // @Failure 404 {object} v0.Response "Not Found"
 // @Failure 500 {object} v0.Response "Internal Server Error"
 // @Router /threeport-io/v0/django-instances/{id} [GET]
 func (h Handler) GetDjangoInstance(c echo.Context) error {
 	fullyQualifiedType := new(api_v0.DjangoInstance).GetFullyQualifiedType()
-	djangoInstanceID := c.Param("id")
+	djangoInstanceID, err := tpapiserver_lib.ParseObjectID(c)
+	if err != nil {
+		return tpapiserver_lib.ResponseStatus400(c, nil, err, fullyQualifiedType)
+	}
 	var djangoInstance api_v0.DjangoInstance
 	if result := h.Handler.RequestDB(c).
 		First(&djangoInstance, djangoInstanceID); result.Error != nil {
@@ -898,7 +931,10 @@ func (h Handler) GetDjangoInstance(c echo.Context) error {
 func (h Handler) UpdateDjangoInstance(c echo.Context) error {
 	objectType := api_v0.ObjectTypeDjangoInstance
 	fullyQualifiedType := new(api_v0.DjangoInstance).GetFullyQualifiedType()
-	djangoInstanceID := c.Param("id")
+	djangoInstanceID, err := tpapiserver_lib.ParseObjectID(c)
+	if err != nil {
+		return tpapiserver_lib.ResponseStatus400(c, nil, err, fullyQualifiedType)
+	}
 	var existingDjangoInstance api_v0.DjangoInstance
 	if result := h.Handler.RequestDB(c).First(&existingDjangoInstance, djangoInstanceID); result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
@@ -921,9 +957,8 @@ func (h Handler) UpdateDjangoInstance(c echo.Context) error {
 		return tpapiserver_lib.ResponseStatusBindErr(c, nil, err, fullyQualifiedType)
 	}
 
-	// snapshot reconciliation state before update so the notify block
-	// can skip publishing when the update did not touch any state marker
-	prevReconciliation := existingDjangoInstance.Reconciliation
+	// snapshot the loaded row before this update.
+	prevDjangoInstance := tpapi_v0_lib.NotifySnapshot(existingDjangoInstance)
 
 	// update object in database
 	if result := h.Handler.Write(c, func(db *gorm.DB) *gorm.DB {
@@ -946,9 +981,13 @@ func (h Handler) UpdateDjangoInstance(c echo.Context) error {
 		)
 	}
 
-	// notify controller if reconciliation is required and the update is notifiable
-	if existingDjangoInstance.Reconciled != nil && !*existingDjangoInstance.Reconciled &&
-		tpapi_v0.ReconciliationUpdateNotifiable(prevReconciliation, existingDjangoInstance.Reconciliation) {
+	// notify controller if the update is notifiable
+	notify, changed := tpapi_v0_lib.ObjectUpdateNotifiable(prevDjangoInstance, existingDjangoInstance)
+	// log other fields changed when reconciled becomes true
+	if len(changed) > 0 {
+		h.Handler.Logger.Warn("reconciled became true with other fields changed", zap.Strings("fields", changed))
+	}
+	if notify {
 		notifPayload, err := existingDjangoInstance.NotificationPayload(
 			notifications.NotificationOperationUpdated,
 			false,
@@ -995,7 +1034,10 @@ func (h Handler) UpdateDjangoInstance(c echo.Context) error {
 func (h Handler) ReplaceDjangoInstance(c echo.Context) error {
 	objectType := api_v0.ObjectTypeDjangoInstance
 	fullyQualifiedType := new(api_v0.DjangoInstance).GetFullyQualifiedType()
-	djangoInstanceID := c.Param("id")
+	djangoInstanceID, err := tpapiserver_lib.ParseObjectID(c)
+	if err != nil {
+		return tpapiserver_lib.ResponseStatus400(c, nil, err, fullyQualifiedType)
+	}
 	var existingDjangoInstance api_v0.DjangoInstance
 	if result := h.Handler.RequestDB(c).First(&existingDjangoInstance, djangoInstanceID); result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
@@ -1024,9 +1066,8 @@ func (h Handler) ReplaceDjangoInstance(c echo.Context) error {
 		return tpapiserver_lib.ResponseStatusErr(id, c, nil, errors.New(err.Error()), fullyQualifiedType)
 	}
 
-	// snapshot reconciliation state before replace so the notify block
-	// can skip publishing when the replace did not touch any state marker
-	prevReconciliation := existingDjangoInstance.Reconciliation
+	// snapshot the loaded row before this replace.
+	prevDjangoInstance := tpapi_v0_lib.NotifySnapshot(existingDjangoInstance)
 
 	// persist provided data
 	updatedDjangoInstance.ID = existingDjangoInstance.ID
@@ -1059,9 +1100,13 @@ func (h Handler) ReplaceDjangoInstance(c echo.Context) error {
 		return tpapiserver_lib.ResponseStatus500(c, nil, result.Error, fullyQualifiedType)
 	}
 
-	// notify controller if reconciliation is required and the update is notifiable
-	if existingDjangoInstance.Reconciled != nil && !*existingDjangoInstance.Reconciled &&
-		tpapi_v0.ReconciliationUpdateNotifiable(prevReconciliation, existingDjangoInstance.Reconciliation) {
+	// notify controller if the update is notifiable
+	notify, changed := tpapi_v0_lib.ObjectUpdateNotifiable(prevDjangoInstance, existingDjangoInstance)
+	// log other fields changed when reconciled becomes true
+	if len(changed) > 0 {
+		h.Handler.Logger.Warn("reconciled became true with other fields changed", zap.Strings("fields", changed))
+	}
+	if notify {
 		notifPayload, err := existingDjangoInstance.NotificationPayload(
 			notifications.NotificationOperationUpdated,
 			false,
@@ -1094,13 +1139,17 @@ func (h Handler) ReplaceDjangoInstance(c echo.Context) error {
 // @Produce json
 // @Param id path int true "ID"
 // @Success 200 {object} v0.Response "OK"
+// @Failure 400 {object} v0.Response "Bad Request"
 // @Failure 404 {object} v0.Response "Not Found"
 // @Failure 409 {object} v0.Response "Conflict"
 // @Failure 500 {object} v0.Response "Internal Server Error"
 // @Router /threeport-io/v0/django-instances/{id} [DELETE]
 func (h Handler) DeleteDjangoInstance(c echo.Context) error {
 	fullyQualifiedType := new(api_v0.DjangoInstance).GetFullyQualifiedType()
-	djangoInstanceID := c.Param("id")
+	djangoInstanceID, err := tpapiserver_lib.ParseObjectID(c)
+	if err != nil {
+		return tpapiserver_lib.ResponseStatus400(c, nil, err, fullyQualifiedType)
+	}
 	var djangoInstance api_v0.DjangoInstance
 	if result := h.Handler.RequestDB(c).First(&djangoInstance, djangoInstanceID); result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
@@ -1126,6 +1175,14 @@ func (h Handler) DeleteDjangoInstance(c echo.Context) error {
 	// if scheduled and reconciled, delete object from DB
 	// if scheduled but not reconciled, return 409 (controller is working on it)
 	if djangoInstance.DeletionScheduled == nil {
+		// refuse a delete the object itself refuses, such as a protected one
+		if refuseErr := tpapi_v0.CheckDeleteRefused(h.Handler.RequestDB(c), &djangoInstance); refuseErr != nil {
+			var refusedErr *tpapi_v0.DeleteRefusedError
+			if errors.As(refuseErr, &refusedErr) {
+				return tpapiserver_lib.ResponseStatus409(c, nil, refusedErr, fullyQualifiedType)
+			}
+			return tpapiserver_lib.ResponseStatus500(c, nil, refuseErr, fullyQualifiedType)
+		}
 		// schedule for deletion
 		reconciled := false
 		timestamp := time.Now().UTC()

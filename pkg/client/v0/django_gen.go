@@ -12,6 +12,7 @@ import (
 	tpclient_lib "github.com/threeport/threeport/pkg/client/lib/v0"
 	tputil "github.com/threeport/threeport/pkg/util/v0"
 	"net/http"
+	neturl "net/url"
 )
 
 // GetDjangoDefinitions fetches all django definitions.
@@ -25,7 +26,7 @@ func GetDjangoDefinitions(apiClient *http.Client, apiAddr string) (*[]v0.DjangoD
 	for !allPagesReceived {
 		url := fmt.Sprintf("%s%s", apiAddr, v0.PathDjangoDefinitions)
 		if queryId != "" {
-			url = fmt.Sprintf("%s%s?queryid=%s&cursor=%d", apiAddr, v0.PathDjangoDefinitions, queryId, nextCursor)
+			url = fmt.Sprintf("%s%s?queryid=%s&cursor=%d", apiAddr, v0.PathDjangoDefinitions, neturl.QueryEscape(queryId), nextCursor)
 		}
 
 		response, err := tpclient_lib.GetResponse(
@@ -134,7 +135,7 @@ func GetDjangoDefinitionByName(apiClient *http.Client, apiAddr, name string) (*v
 
 	response, err := tpclient_lib.GetResponse(
 		apiClient,
-		fmt.Sprintf("%s%s?name=%s", apiAddr, v0.PathDjangoDefinitions, name),
+		fmt.Sprintf("%s%s?name=%s", apiAddr, v0.PathDjangoDefinitions, neturl.QueryEscape(name)),
 		http.MethodGet,
 		new(bytes.Buffer),
 		map[string]string{},
@@ -342,7 +343,7 @@ func GetDjangoInstances(apiClient *http.Client, apiAddr string) (*[]v0.DjangoIns
 	for !allPagesReceived {
 		url := fmt.Sprintf("%s%s", apiAddr, v0.PathDjangoInstances)
 		if queryId != "" {
-			url = fmt.Sprintf("%s%s?queryid=%s&cursor=%d", apiAddr, v0.PathDjangoInstances, queryId, nextCursor)
+			url = fmt.Sprintf("%s%s?queryid=%s&cursor=%d", apiAddr, v0.PathDjangoInstances, neturl.QueryEscape(queryId), nextCursor)
 		}
 
 		response, err := tpclient_lib.GetResponse(
@@ -451,7 +452,7 @@ func GetDjangoInstanceByName(apiClient *http.Client, apiAddr, name string) (*v0.
 
 	response, err := tpclient_lib.GetResponse(
 		apiClient,
-		fmt.Sprintf("%s%s?name=%s", apiAddr, v0.PathDjangoInstances, name),
+		fmt.Sprintf("%s%s?name=%s", apiAddr, v0.PathDjangoInstances, neturl.QueryEscape(name)),
 		http.MethodGet,
 		new(bytes.Buffer),
 		map[string]string{},
