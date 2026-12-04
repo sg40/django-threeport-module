@@ -8,8 +8,9 @@ import (
 	nats "github.com/nats-io/nats.go"
 )
 
-// Initialize the NATS Jet stream context with controller streams
-func InitJetStream(nc *nats.Conn) (*nats.JetStreamContext, error) {
+// Initialize the NATS Jet stream context with controller streams, each
+// replicated across replicas of the message broker's servers
+func InitJetStream(nc *nats.Conn, replicas int) (*nats.JetStreamContext, error) {
 	js, err := nc.JetStream(nats.PublishAsyncMaxPending(256))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create jetstream context: %w", err)
@@ -18,6 +19,7 @@ func InitJetStream(nc *nats.Conn) (*nats.JetStreamContext, error) {
 	// add controller streams
 	_, err = js.AddStream(&nats.StreamConfig{
 		Name:     notif.DjangoStreamName,
+		Replicas: replicas,
 		Subjects: notif.GetDjangoSubjects(),
 	})
 	if err != nil {

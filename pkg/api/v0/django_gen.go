@@ -96,6 +96,17 @@ func (d *DjangoDefinition) RelationshipTaggedForeignKeys() []api.RelationshipTag
 	}}
 }
 
+// OwnKubernetesWorkloadDefinition returns the owner reference for this object's KubernetesWorkloadDefinitionID field.
+func (d *DjangoDefinition) OwnKubernetesWorkloadDefinition() *api.OwnerRef {
+	objectType := d.GetFullyQualifiedType()
+	field := "KubernetesWorkloadDefinitionID"
+	return &api.OwnerRef{
+		Field: &field,
+		ID:    d.ID,
+		Type:  &objectType,
+	}
+}
+
 // AssociationTypes returns the fully-qualified type names of children referenced via has-many association slices on DjangoDefinition.
 func (d *DjangoDefinition) AssociationTypes() []string {
 	return []string{new(DjangoInstance).GetFullyQualifiedType()}
@@ -187,6 +198,17 @@ func (d *DjangoInstance) RelationshipTaggedForeignKeys() []api.RelationshipTagge
 		ObjectType:   new(api.KubernetesWorkloadInstance).GetFullyQualifiedType(),
 		Relationship: api.RelationshipOwns,
 	}}
+}
+
+// OwnKubernetesWorkloadInstance returns the owner reference for this object's KubernetesWorkloadInstanceID field.
+func (d *DjangoInstance) OwnKubernetesWorkloadInstance() *api.OwnerRef {
+	objectType := d.GetFullyQualifiedType()
+	field := "KubernetesWorkloadInstanceID"
+	return &api.OwnerRef{
+		Field: &field,
+		ID:    d.ID,
+		Type:  &objectType,
+	}
 }
 
 // EncryptedFields returns the encrypt-tagged fields on DjangoInstance.

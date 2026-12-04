@@ -154,7 +154,8 @@ func DjangoDefinitionReconciler(r *controller.Reconciler) {
 			case notifications.NotificationOperationCreated:
 				if djangoDefinition.ScheduledForDeletion() != nil {
 					log.Info("django definition scheduled for deletion - skipping create")
-					break
+					r.ReleaseLock(djangoDefinition, lockReleased, msg, true)
+					continue
 				}
 				// record in-progress before the custom handler so a later failure still has a start event
 				progressNote := "creating"
@@ -201,6 +202,29 @@ func DjangoDefinitionReconciler(r *controller.Reconciler) {
 						operationErr,
 						&log,
 					)
+					// stop requeueing once the operation has been failing for longer than the retry bound
+					if r.RecordFailure(djangoDefinition, string(notif.Operation)) {
+						giveUpMsg := event.GiveUpNote(
+							"failed to reconcile created django definition object",
+							controller.DefaultMaxReconcileDuration,
+							operationErr,
+						)
+						log.Error(operationErr, giveUpMsg)
+						if recordErr := r.EventsRecorder.RecordEvent(
+							&tpapi_v0.Event{
+								Note:   util.Ptr(giveUpMsg),
+								Reason: util.Ptr(event.ReasonCreateFailed),
+								Type:   util.Ptr(event.TypeWarning),
+							},
+							djangoDefinition.GetId(),
+							djangoDefinition.GetFullyQualifiedType(),
+						); recordErr != nil {
+							log.Error(recordErr, "failed to record give-up event")
+						}
+						r.ClearFailure(djangoDefinition, string(notif.Operation))
+						r.ReleaseLock(djangoDefinition, lockReleased, msg, true)
+						continue
+					}
 					r.UnlockAndRequeue(
 						djangoDefinition,
 						requeueDelay,
@@ -209,6 +233,7 @@ func DjangoDefinitionReconciler(r *controller.Reconciler) {
 					)
 					continue
 				}
+				r.ClearFailure(djangoDefinition, string(notif.Operation))
 				if customRequeueDelay != 0 {
 					log.Info("create requeued for future reconciliation")
 					r.UnlockAndRequeue(
@@ -222,7 +247,8 @@ func DjangoDefinitionReconciler(r *controller.Reconciler) {
 			case notifications.NotificationOperationUpdated:
 				if djangoDefinition.ScheduledForDeletion() != nil {
 					log.Info("django definition scheduled for deletion - skipping update")
-					break
+					r.ReleaseLock(djangoDefinition, lockReleased, msg, true)
+					continue
 				}
 				// record in-progress before the custom handler so a later failure still has a start event
 				progressNote := event.UpdateNote()
@@ -265,6 +291,29 @@ func DjangoDefinitionReconciler(r *controller.Reconciler) {
 						operationErr,
 						&log,
 					)
+					// stop requeueing once the operation has been failing for longer than the retry bound
+					if r.RecordFailure(djangoDefinition, string(notif.Operation)) {
+						giveUpMsg := event.GiveUpNote(
+							"failed to reconcile updated django definition object",
+							controller.DefaultMaxReconcileDuration,
+							operationErr,
+						)
+						log.Error(operationErr, giveUpMsg)
+						if recordErr := r.EventsRecorder.RecordEvent(
+							&tpapi_v0.Event{
+								Note:   util.Ptr(giveUpMsg),
+								Reason: util.Ptr(event.ReasonUpdateFailed),
+								Type:   util.Ptr(event.TypeWarning),
+							},
+							djangoDefinition.GetId(),
+							djangoDefinition.GetFullyQualifiedType(),
+						); recordErr != nil {
+							log.Error(recordErr, "failed to record give-up event")
+						}
+						r.ClearFailure(djangoDefinition, string(notif.Operation))
+						r.ReleaseLock(djangoDefinition, lockReleased, msg, true)
+						continue
+					}
 					r.UnlockAndRequeue(
 						djangoDefinition,
 						requeueDelay,
@@ -273,6 +322,7 @@ func DjangoDefinitionReconciler(r *controller.Reconciler) {
 					)
 					continue
 				}
+				r.ClearFailure(djangoDefinition, string(notif.Operation))
 				if customRequeueDelay != 0 {
 					log.Info("update requeued for future reconciliation")
 					r.UnlockAndRequeue(
@@ -343,6 +393,29 @@ func DjangoDefinitionReconciler(r *controller.Reconciler) {
 						operationErr,
 						&log,
 					)
+					// stop requeueing once the operation has been failing for longer than the retry bound
+					if r.RecordFailure(djangoDefinition, string(notif.Operation)) {
+						giveUpMsg := event.GiveUpNote(
+							"failed to reconcile deleted django definition object",
+							controller.DefaultMaxReconcileDuration,
+							operationErr,
+						)
+						log.Error(operationErr, giveUpMsg)
+						if recordErr := r.EventsRecorder.RecordEvent(
+							&tpapi_v0.Event{
+								Note:   util.Ptr(giveUpMsg),
+								Reason: util.Ptr(event.ReasonDeleteFailed),
+								Type:   util.Ptr(event.TypeWarning),
+							},
+							djangoDefinition.GetId(),
+							djangoDefinition.GetFullyQualifiedType(),
+						); recordErr != nil {
+							log.Error(recordErr, "failed to record give-up event")
+						}
+						r.ClearFailure(djangoDefinition, string(notif.Operation))
+						r.ReleaseLock(djangoDefinition, lockReleased, msg, true)
+						continue
+					}
 					r.UnlockAndRequeue(
 						djangoDefinition,
 						requeueDelay,
@@ -351,6 +424,7 @@ func DjangoDefinitionReconciler(r *controller.Reconciler) {
 					)
 					continue
 				}
+				r.ClearFailure(djangoDefinition, string(notif.Operation))
 				if customRequeueDelay != 0 {
 					log.Info("delete requeued for future reconciliation")
 					r.UnlockAndRequeue(
@@ -375,34 +449,38 @@ func DjangoDefinitionReconciler(r *controller.Reconciler) {
 					r.APIServer,
 					&deletedDjangoDefinition,
 				)
-				if err != nil {
-					log.Error(err, "failed to update django definition to mark as deleted")
-					r.UnlockAndRequeue(djangoDefinition, requeueDelay, lockReleased, msg)
-					continue
-				}
-				_, err = client_v0.DeleteDjangoDefinition(
-					r.APIClient,
-					r.APIServer,
-					djangoDefinition.GetId(),
-				)
-				if err != nil {
-					if errors.Is(err, tpclient_lib.ErrDeleteInProgress) || errors.Is(err, tpclient_lib.ErrDeleteBlocked) {
-						log.Info(
-							"conflict deleting django definition, requeueing",
-							"cause", err.Error(),
-						)
-						// in-progress event already recorded before the handler
-						r.UnlockAndRequeue(
-							djangoDefinition,
-							int64(30),
-							lockReleased,
-							msg,
-						)
+				if errors.Is(err, tpclient_lib.ErrObjectNotFound) {
+					log.Info("django definition already deleted")
+				} else {
+					if err != nil {
+						log.Error(err, "failed to update django definition to mark as deleted")
+						r.UnlockAndRequeue(djangoDefinition, requeueDelay, lockReleased, msg)
 						continue
 					}
-					log.Error(err, "failed to delete django definition")
-					r.UnlockAndRequeue(djangoDefinition, requeueDelay, lockReleased, msg)
-					continue
+					_, err = client_v0.DeleteDjangoDefinition(
+						r.APIClient,
+						r.APIServer,
+						djangoDefinition.GetId(),
+					)
+					if err != nil && !errors.Is(err, tpclient_lib.ErrObjectNotFound) {
+						if errors.Is(err, tpclient_lib.ErrDeleteInProgress) || errors.Is(err, tpclient_lib.ErrDeleteBlocked) {
+							log.Info(
+								"conflict deleting django definition, requeueing",
+								"cause", err.Error(),
+							)
+							// in-progress event already recorded before the handler
+							r.UnlockAndRequeue(
+								djangoDefinition,
+								int64(30),
+								lockReleased,
+								msg,
+							)
+							continue
+						}
+						log.Error(err, "failed to delete django definition")
+						r.UnlockAndRequeue(djangoDefinition, requeueDelay, lockReleased, msg)
+						continue
+					}
 				}
 			default:
 				log.Error(
@@ -418,8 +496,8 @@ func DjangoDefinitionReconciler(r *controller.Reconciler) {
 				continue
 			}
 
-			// set the object's Reconciled field to true if not deleted
-			if notif.Operation != notifications.NotificationOperationDeleted {
+			// mark reconciled unless it is already true
+			if notif.Operation != notifications.NotificationOperationDeleted && !tpapi_lib.AlreadyReconciled(djangoDefinition) {
 				reconciledDjangoDefinition := api_v0.DjangoDefinition{
 					Common:         tpapi_v0.Common{ID: util.Ptr(djangoDefinition.GetId())},
 					Reconciliation: tpapi_v0.Reconciliation{Reconciled: util.Ptr(true)},
