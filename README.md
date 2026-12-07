@@ -338,3 +338,5 @@ GOBIN=$(mktemp -d) go install github.com/threeport/threeport/cmd/sdk@v0.7.0-rc.1
 That binary is named `sdk`; rename it to `threeport-sdk` or call it as is. `go
 build ./...` reports an error for `magefiles` (mage supplies its own `main`);
 use `mage -l` to check that package compiles.
+
+To cut a release, see [docs/release.md](docs/release.md).

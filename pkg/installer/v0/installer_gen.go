@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	ReleaseImageNamespace     = "docker.io/juanqleet"
+	ReleaseImageNamespace     = "ghcr.io/threeport"
 	DevImageNamespace         = "localhost:5001"
 	DbInitFilename            = "db.sql"
 	DbInitLocation            = "/etc/threeport/db-create"
