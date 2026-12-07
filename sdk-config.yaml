@@ -5,7 +5,7 @@ ApiDocs:
   Description: API server for the Threeport Django module.
   ContactName: Juan Jose Restrepo
   ContactEmail: juan.restrepo@intechideas.com
-ImageNamespace: docker.io/juanqleet
+ImageNamespace: ghcr.io/threeport
 ApiObjectGroups:
 - Name: django
   Objects:
