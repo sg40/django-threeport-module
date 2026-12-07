@@ -17,6 +17,13 @@
 #
 # Inputs reach `run` steps only through `env`, never by interpolating `${{ }}`
 # into the script, so a value cannot inject shell.
+#
+# Pinning. Actions are pinned by commit SHA, with the release in a trailing
+# comment, because a git tag on an action can be moved to different code and
+# nothing would notice. mage is installed with `go install`, which checks the
+# download against Go's checksum database. That database has recorded the hash
+# of mage v1.17.2, so the version tag cannot change underneath us, and the
+# version is pinned as it is in threeport's own workflows.
 
 name: Release
 
@@ -63,6 +70,7 @@ jobs:
       with:
         go-version-file: go.mod
 
+    # Pinned by version, not commit. See "Pinning" in the header.
     - name: Install mage
       run: go install github.com/magefile/mage@v1.17.2
 
