@@ -31,7 +31,7 @@ import (
 )
 
 // @title Django Threeport API
-// @version v0.0.1-dev
+// @version v0.1.0-rc.0
 // @description API server for the Threeport Django module.
 // @contact.name Juan Jose Restrepo
 // @contact.email juan.restrepo@intechideas.com
