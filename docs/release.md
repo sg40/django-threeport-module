@@ -3,24 +3,36 @@
 Pushing a version tag to a commit on `main` releases the module. Nothing else is
 done by hand. The release workflow, [release.yml](../.github/workflows/release.yml):
 
-1. Refuses the tag unless it is on `main` and matches
-   `internal/version/version.txt`. This runs before anything is pushed.
-2. Builds the module images for `linux/amd64` and `linux/arm64` and pushes each
-   as one multi-arch image to `ghcr.io/threeport`:
+1. `check` refuses the tag unless it is on `main` and matches
+   `internal/version/version.txt`. Every later job waits for it, so this runs
+   before anything is pushed.
+2. `build` builds the module images for `linux/amd64` and `linux/arm64`. It runs
+   one job per architecture, `build-amd64` and `build-arm64`, each on its own
+   runner, because compiling both at once exhausts a runner's memory. Each job
+   pushes the four images to `ghcr.io/threeport` with the architecture in the
+   tag, as `<image>:<version>-amd64` or `<image>:<version>-arm64`:
    - `threeport-django-rest-api`
    - `threeport-django-database-migrator`
    - `threeport-django-django-controller`
    - `threeport-django-plugin`, the image the control plane runs as the module's
      install job
-3. Creates a GitHub release with generated release notes. A tag that contains a
-   `-`, such as `v0.1.0-rc.0`, is marked as a prerelease.
+3. `manifest` combines each image's two architecture tags into one multi-arch
+   image at `<image>:<version>`. Nothing is uploaded again: it only writes the
+   manifest.
+4. `release` creates a GitHub release with generated release notes. A tag that
+   contains a `-`, such as `v0.1.0-rc.0`, is marked as a prerelease.
 
-The release is created last, so a failed image build never leaves a release
-entry that has no images.
+Each job needs the one before it, so the release is created last and a failed
+image build never leaves a release entry that has no images.
 
 Each image is tagged with the version and carries the OCI labels
 `org.opencontainers.image.version` (the tag), `org.opencontainers.image.revision`
-(the commit) and `org.opencontainers.image.created`.
+(the commit) and `org.opencontainers.image.created`. The two platforms are built
+on separate runners, so their `created` times differ by a few minutes.
+
+The `<version>-amd64` and `<version>-arm64` tags stay in the registry next to the
+version tag. They are the inputs to the multi-arch image and are not used to
+install.
 
 ## Cut a release
 
@@ -88,9 +100,17 @@ docker buildx imagetools inspect \
 Look at the failed run in the Actions tab first.
 
 If the cause is outside the repository, such as a transient error or a package
-permission you have since fixed in settings, re-run the workflow from the Actions
-tab. The tag has not changed, and re-pushing an image tag replaces what the
-failed run pushed.
+permission you have since fixed in settings, choose "Re-run failed jobs" on the
+run in the Actions tab. When one architecture's build failed, only that job
+runs again, and the `manifest` and `release` jobs that were waiting on it run
+after it. The other architecture's images from the first run are kept. The tag
+has not changed, and re-pushing an image tag replaces what the failed run pushed.
+
+If a build job fails with "The hosted runner lost communication with the server"
+after a long time, the runner most likely ran out of memory, and re-running is
+unlikely to help. Lower the compile settings in
+[release.yml](../.github/workflows/release.yml), `PARALLEL_GO_BUILD` and
+`GOFLAGS`, from `2` to `1`, and follow the steps below.
 
 If the cause is in the repository, such as a build error or a wrong `version.txt`:
 
