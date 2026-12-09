@@ -1,22 +1,47 @@
 # Cut a release when a version tag is pushed.
 #
-# Pushing a tag such as v0.1.0 or v0.1.0-rc.0 to a commit on main:
+# Pushing a tag such as v0.1.0 or v0.1.0-rc.0 to a commit on main runs four
+# jobs in order:
 #
-#   1. checks that the tag is on main and matches internal/version/version.txt,
-#   2. builds the module images for linux/amd64 and linux/arm64 and pushes them
-#      to ghcr.io/threeport as multi-arch images, and
-#   3. creates a GitHub release with generated notes. A tag that contains a `-`
-#      is marked as a prerelease.
+#   1. `check` refuses the tag unless it is on main and matches
+#      internal/version/version.txt. It runs before anything is pushed.
+#   2. `build` runs one matrix cell per architecture, each on its own runner. A
+#      cell compiles the module binaries for its architecture and pushes one
+#      image per component as <image>:<tag>-<arch>.
+#   3. `manifest` stitches each component's per-architecture tags into one
+#      multi-arch image at <image>:<tag>.
+#   4. `release` creates a GitHub release with generated notes. A tag that
+#      contains a `-` is marked as a prerelease.
+#
+# Why one runner per architecture. Compiling the cloud SDK packages that
+# Threeport pulls in takes several GB of memory for each `go build`, and
+# `mage build:allImages` runs one `go build` per requested architecture at the
+# same time. Both together exhausted a 16 GB ubuntu-24.04 runner, and the run
+# was lost after 54 minutes. Core Threeport's _build-images.yml splits the
+# build the same way. The Dockerfile's release stage has no RUN steps, so the
+# arm64 image is assembled from the cross-compiled binary and needs neither QEMU
+# nor an arm64 runner.
+#
+# Two settings bound the compile memory. PARALLEL_GO_BUILD caps the compile
+# workers of the `go build` that mage runs for the binaries. mage first compiles
+# its own magefile, which imports the same SDK packages, and ignores
+# PARALLEL_GO_BUILD, so the job-level GOFLAGS caps that compile. The `manifest`
+# job needs it too: it only stitches tags, but it still has to compile mage's
+# binary on a runner with an empty cache.
 #
 # The release is created last so that a failed image build never leaves a
 # release entry that has no images. See docs/release.md for how to cut a
 # release and what to do when this workflow fails.
 #
-# `mage build:allImages` owns the list of images, so this file does not repeat
-# it. It pushes one multi-arch image per component in a single call.
+# `mage` owns the list of images, so this file does not repeat it:
+# `build:allImages` builds every component and `package:allManifests` stitches
+# every component.
 #
 # Inputs reach `run` steps only through `env`, never by interpolating `${{ }}`
 # into the script, so a value cannot inject shell.
+#
+# Caching. `setup-go` has its cache off: a cache saved under a tag ref is not
+# restored by a later tag, so it would only cost time to save.
 #
 # Pinning. Actions are pinned by commit SHA, with the release in a trailing
 # comment, because a git tag on an action can be moved to different code and
@@ -33,16 +58,21 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-*'
 
+# Each job asks for what it needs on top of this.
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   IMAGE_REPO: ghcr.io/threeport
 
 jobs:
-  release:
+  # Refuse a tag that is not on main, or that does not match version.txt.
+  # The installer's default image tag comes from version.txt, so a mismatch
+  # would ship an installer that points at a tag that does not exist. Every
+  # other job needs this one, so it runs before anything is pushed.
+  check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
     - name: Checkout
       uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -50,10 +80,6 @@ jobs:
         # The tag check needs origin/main and its history.
         fetch-depth: 0
 
-    # Refuse a tag that is not on main, or that does not match version.txt.
-    # The installer's default image tag comes from version.txt, so a mismatch
-    # would ship an installer that points at a tag that does not exist. This
-    # runs before anything is pushed.
     - name: Check tag
       env:
         TAG: ${{ github.ref_name }}
@@ -65,10 +91,35 @@ jobs:
         [[ "$version" == "$TAG" ]] \
           || { echo "::error::internal/version/version.txt is '$version', not '$TAG'"; exit 1; }
 
+  build:
+    name: build-${{ matrix.arch }}
+    needs: check
+    runs-on: ubuntu-24.04
+    # A build that hangs would otherwise run for the 6 hours GitHub allows. The
+    # build takes 13 to 14 minutes locally.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      # Let the other architecture finish when one fails, so re-running only the
+      # failed cell is enough. See docs/release.md.
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    env:
+      # Caps the compile workers of every go build in the job, including the one
+      # mage runs on its own magefile. See "Two settings" in the header.
+      GOFLAGS: "-p=2"
+    steps:
+    - name: Checkout
+      uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
     - name: Set up Go
       uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
       with:
         go-version-file: go.mod
+        cache: false
 
     # Pinned by version, not commit. See "Pinning" in the header.
     - name: Install mage
@@ -84,7 +135,10 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Build and push images
+    # With a single architecture, build:allImages pushes exactly the tag it is
+    # given, so the architecture is part of the tag. package:allManifests looks
+    # for <tag>-<arch>.
+    - name: Build and push images for ${{ matrix.arch }}
       env:
         # OCI image label values. BuildImage reads GIT_TAG, GIT_REVISION and
         # BUILD_CREATED and stamps them onto the image through the Dockerfile.
@@ -92,6 +146,11 @@ jobs:
         # Inputs for the script. The WF_ prefix keeps them clear of variables
         # the build reads, such as IMAGE_TAG.
         WF_IMAGE_TAG: ${{ github.ref_name }}
+        WF_ARCH: ${{ matrix.arch }}
+        # Compile workers for the go build of the four binaries. 2 held the
+        # peak to 7 to 11 GiB when the build was reproduced locally, where the
+        # Go default of 4 reached 11 GiB. If a run is still lost, try 1.
+        PARALLEL_GO_BUILD: "2"
         # One packaging task per image: rest-api, database-migrator, plugin and
         # django-controller.
         PARALLEL_IMAGE_BUILD: "4"
@@ -101,11 +160,65 @@ jobs:
         BUILD_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         GIT_REVISION="$(git rev-parse HEAD)"
         export BUILD_CREATED GIT_REVISION
-        mage build:allImages "$IMAGE_REPO" "$WF_IMAGE_TAG" amd64,arm64
+        mage build:allImages "$IMAGE_REPO" "$WF_IMAGE_TAG-$WF_ARCH" "$WF_ARCH"
 
+  manifest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # mage compiles its magefile here on an empty cache, and that compile
+      # reaches the same large SDK packages as the build. See "Two settings" in
+      # the header.
+      GOFLAGS: "-p=2"
+    steps:
+    - name: Checkout
+      uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+    - name: Set up Go
+      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      with:
+        go-version-file: go.mod
+        cache: false
+
+    # Pinned by version, not commit. See "Pinning" in the header.
+    - name: Install mage
+      run: go install github.com/magefile/mage@v1.17.2
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+    - name: Log in to ghcr.io
+      uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    # imagetools create reads the per-architecture manifests from the registry
+    # and writes the combined one back. It uploads no image layers.
+    - name: Create multi-arch manifests
+      env:
+        WF_IMAGE_TAG: ${{ github.ref_name }}
+        PARALLEL_IMAGE_BUILD: "4"
+      run: mage package:allManifests "$IMAGE_REPO" "$WF_IMAGE_TAG" amd64,arm64
+
+  release:
+    needs: manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+    # No checkout: gh is pointed at the repository with GH_REPO, and the tag
+    # already exists on the remote.
     - name: Create GitHub release
       env:
         GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
         TAG: ${{ github.ref_name }}
       run: |
         flags=(--verify-tag --generate-notes --title "$TAG")
